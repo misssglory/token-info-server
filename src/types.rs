@@ -9,6 +9,11 @@ pub struct TokenInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub long_label: Option<String>,
     pub provider: String,
+    /// Populated only when no token metadata could be resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookup_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lookup_attempted_chains: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,6 +57,8 @@ impl TokenInfo {
             label,
             long_label,
             provider,
+            lookup_error: None,
+            lookup_attempted_chains: None,
             description: None,
             image_base64: None,
             image_url: None,

@@ -28,6 +28,17 @@ fn blank(chain: &str, address: &str) -> TokenInfo {
     TokenInfo::basic(chain.into(), address.into(), None, None, 0, "none".into())
 }
 
+fn unresolved(chain: &str, address: &str, reason: &str, attempted: &[&str]) -> TokenInfo {
+    let mut result = blank(chain, address);
+    result.lookup_error = Some(reason.to_owned());
+    result.lookup_attempted_chains = Some(attempted.iter().map(|s| (*s).to_owned()).collect());
+    result
+}
+
+fn is_zero_address(address: &str) -> bool {
+    is_evm(address) && address[2..].bytes().all(|b| b == b'0')
+}
+
 fn is_evm(address: &str) -> bool {
     address.len() == 42 && address.starts_with("0x") && address[2..].chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -44,17 +55,28 @@ pub async fn lookup_token(
     forwarder: Option<&TcpForwarder>,
 ) -> Result<TokenInfo> {
     let chain_hint = chain_hint.map(|s| s.to_ascii_lowercase());
+    if is_zero_address(address) {
+        let chain = match chain_hint.as_deref() {
+            Some("eth" | "1" | "ethereum") => "ethereum",
+            Some("bnb" | "56" | "bsc") => "bsc",
+            Some("robinhood" | "robinhood-chain" | "4663") => "robinhood",
+            Some("elysium" | "el" | "99901") => "elysium",
+            _ => "unknown",
+        };
+        return Ok(unresolved(chain, address, "zero_address_is_not_a_token_contract", &[]));
+    }
     let chains: Vec<&str> = match chain_hint.as_deref() {
         Some("robinhood" | "robinhood-chain" | "4663") if is_evm(address) => vec!["robinhood"],
         Some("ethereum" | "eth" | "1") if is_evm(address) => vec!["ethereum"],
         Some("bsc" | "bnb" | "56") if is_evm(address) => vec!["bsc"],
+        Some("elysium" | "el" | "99901") if is_evm(address) => vec!["elysium"],
         Some("solana") if is_solana(address) => vec!["solana"],
-        Some(_) => return Ok(blank("unknown", address)),
+        Some(_) => return Ok(unresolved("unknown", address, "unsupported_chain_or_invalid_address", &[])),
         None if is_solana(address) => vec!["solana"],
         // There is no unique chain encoded in an EVM address. Probe networks.
         // Prefer Robinhood for previously unseen 0x addresses.
-        None if is_evm(address) => vec!["robinhood", "ethereum", "bsc"],
-        None => return Ok(blank("unknown", address)),
+        None if is_evm(address) => vec!["robinhood", "ethereum", "bsc", "elysium"],
+        None => return Ok(unresolved("unknown", address, "invalid_token_address", &[])),
     };
     // The first caller resolves the token; others wait asynchronously and use its
     // cached result. This protects RPC budgets during simultaneous watcher/UI reads.
@@ -119,15 +141,27 @@ pub async fn lookup_token(
             }
         }
     }
-    Ok(blank(if explicit { chains[0] } else { "unknown" }, address))
+    warn!("No token metadata for {} on attempted chains {:?}; run with --verbose to inspect per-provider errors", address, chains);
+    Ok(unresolved(if explicit { chains[0] } else { "unknown" }, address,
+        "token_metadata_not_found_or_rpc_unavailable", &chains))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn zero_address_explains_unresolved_token() {
+        assert!(is_zero_address("0x0000000000000000000000000000000000000000"));
+        assert!(!is_zero_address("0x0000000000000000000000000000000000000001"));
+        let response = unresolved("unknown", "0x0000000000000000000000000000000000000000",
+            "zero_address_is_not_a_token_contract", &[]);
+        assert_eq!(response.lookup_error.as_deref(), Some("zero_address_is_not_a_token_contract"));
+    }
     #[test] fn evm_validation() {
         assert!(is_evm("0x0000000000000000000000000000000000000001"));
         assert!(!is_evm("0x000000000000000000000000000000000000000Z"));
+    }
+    #[test] fn elysium_is_valid_evm_address() {
+        assert!(is_evm("0x0000000000000000000000000000000000000001"));
     }
     #[test] fn solana_validation() {
         assert!(is_solana("So11111111111111111111111111111111111111112"));

@@ -87,6 +87,8 @@ impl TokenProvider for DexScreenerProvider {
                 developer_name: None, developer_id: None, developer_profile: None,
                 decimals: 6, // Default, will be overridden by other providers
                 provider: self.name().to_string(),
+                lookup_error: None,
+                lookup_attempted_chains: None,
             });
         }
         

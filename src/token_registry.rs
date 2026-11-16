@@ -1,5 +1,5 @@
-//! Durable, cross-chain token name index and Pons watcher facts.
-//! OG is a historical, write-once property: unique name at first registration.
+//! Durable cross-chain token registry and Pons watcher facts.
+//! OG is a historical, write-once property: first occurrence of a symbol across chains.
 use crate::types::{TokenInfo, TokenSearchResult};
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
@@ -72,38 +72,70 @@ pub async fn init(pool: &PgPool) -> Result<()> {
           FROM token_cache
         ), ranked AS (
           SELECT s.*, lower(name) name_key,
-            row_number() OVER (PARTITION BY lower(name) ORDER BY created_at, chain, address) rn
+            row_number() OVER (PARTITION BY lower(nullif(btrim(symbol),'')) ORDER BY created_at, chain, address) rn
           FROM source s WHERE name IS NOT NULL AND name <> ''
         )
         INSERT INTO token_registry(chain,address,name,name_key,symbol,symbol_key,decimals,og,first_seen_at)
         SELECT chain,address,name,name_key,symbol,lower(symbol),decimals,
-          (rn=1 AND NOT EXISTS (SELECT 1 FROM token_registry r WHERE r.name_key=ranked.name_key)), created_at
+          (symbol IS NOT NULL AND btrim(symbol) <> '' AND rn=1 AND NOT EXISTS (SELECT 1 FROM token_registry r WHERE r.symbol_key=lower(btrim(ranked.symbol)))), created_at
         FROM ranked
         WHERE TRUE
         ON CONFLICT (chain,address) DO NOTHING
     "#).execute(pool).await?;
+    // Migrate historical name-based OG records exactly once to symbol-based OG.
+    // Retain their first_seen_at ordering; NULL/empty symbols cannot be OG.
+    sqlx::query("CREATE TABLE IF NOT EXISTS token_registry_schema_migrations (key TEXT PRIMARY KEY)")
+        .execute(pool).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('token_registry_symbol_og_v1', 0))")
+        .execute(&mut *tx).await?;
+    let migrated: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM token_registry_schema_migrations WHERE key='symbol_og_v1')")
+        .fetch_one(&mut *tx).await?;
+    if !migrated {
+        sqlx::query("UPDATE token_registry SET symbol_key=lower(btrim(symbol)) WHERE symbol IS NOT NULL AND symbol_key IS DISTINCT FROM lower(btrim(symbol))")
+            .execute(&mut *tx).await?;
+        sqlx::query(r#"
+            WITH ranked AS (
+              SELECT chain,address,
+                (symbol_key IS NOT NULL AND btrim(symbol_key) <> '' AND
+                 row_number() OVER (PARTITION BY symbol_key ORDER BY first_seen_at,chain,address)=1) AS is_og
+              FROM token_registry
+            )
+            UPDATE token_registry r SET og=ranked.is_og FROM ranked
+            WHERE r.chain=ranked.chain AND r.address=ranked.address
+              AND r.og IS DISTINCT FROM ranked.is_og
+        "#).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO token_registry_schema_migrations(key) VALUES ('symbol_og_v1')")
+            .execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
-/// Serializes competing first inserts of *the same name*, across all chains.
+/// Serializes competing first inserts of *the same symbol*, across all chains.
 /// The first successful DB transaction wins OG, regardless of chain.
 pub async fn register(pool: &PgPool, chain: &str, address: &str, name: &str, symbol: Option<&str>, decimals: Option<u8>) -> Result<()> {
     let name = name.trim();
     if name.is_empty() { return Ok(()); }
     let name = name.chars().take(512).collect::<String>();
     let key = name.to_lowercase();
+    let symbol = symbol.map(str::trim).filter(|s| !s.is_empty());
+    let symbol_key = symbol.map(str::to_lowercase);
     let address = if chain == "solana" { address.to_owned() } else { address.to_ascii_lowercase() };
     let mut tx = pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(&key).execute(&mut *tx).await?;
-    let present: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM token_registry WHERE name_key=$1)")
-        .bind(&key).fetch_one(&mut *tx).await?;
+        .bind(symbol_key.as_deref().unwrap_or("<missing-symbol>"))
+        .execute(&mut *tx).await?;
+    let present: bool = if let Some(ref symbol_key) = symbol_key {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM token_registry WHERE symbol_key=$1)")
+            .bind(symbol_key).fetch_one(&mut *tx).await?
+    } else { true };
     sqlx::query(r#"
         INSERT INTO token_registry(chain,address,name,name_key,symbol,symbol_key,decimals,og)
         VALUES ($1,$2,$3,$4,$5,lower($5),$6,$7)
         ON CONFLICT (chain,address) DO UPDATE SET
-          symbol = coalesce(token_registry.symbol, EXCLUDED.symbol),
-          symbol_key = coalesce(token_registry.symbol_key, EXCLUDED.symbol_key),
+          symbol = coalesce(EXCLUDED.symbol, token_registry.symbol),
+          symbol_key = coalesce(EXCLUDED.symbol_key, token_registry.symbol_key),
           decimals = coalesce(token_registry.decimals, EXCLUDED.decimals)
     "#)
         .bind(chain).bind(&address).bind(&name).bind(&key).bind(symbol).bind(decimals.map(i16::from)).bind(!present)
@@ -157,6 +189,77 @@ pub async fn overlay(pool: &PgPool, token: &mut TokenInfo) -> Result<bool> {
         return Ok(true);
     }
     Ok(false)
+}
+
+/// Exact case-insensitive symbol matches across ALL indexed chains.
+/// Excludes the current token when an address/chain is provided.
+#[derive(Debug, serde::Serialize)]
+pub struct SymbolOgStatus {
+    pub og: Option<bool>,
+    pub og_match_count: usize,
+    pub og_matches: Vec<OgSymbolMatch>,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct OgSymbolMatch {
+    pub chain: String,
+    pub address: String,
+    pub name: String,
+    pub symbol: String,
+    pub og: bool,
+}
+
+pub async fn check_symbol_og(pool: &PgPool, symbol: &str, exclude: Option<(&str, &str)>) -> Result<SymbolOgStatus> {
+    let key = symbol.trim().to_lowercase();
+    if key.is_empty() {
+        return Ok(SymbolOgStatus { og: None, og_match_count: 0, og_matches: vec![] });
+    }
+    if key.chars().count() > 512 { bail!("symbol must be at most 512 characters"); }
+    let rows = sqlx::query(r#"
+        SELECT chain,address,name,symbol,og FROM token_registry
+        WHERE symbol_key=$1 AND NOT (chain=$2 AND address=$3)
+        ORDER BY first_seen_at ASC, chain ASC, address ASC
+    "#).bind(&key).bind(exclude.map(|v| v.0).unwrap_or(""))
+      .bind(exclude.map(|v| if v.0 == "solana" { v.1.to_string() } else { v.1.to_ascii_lowercase() }).unwrap_or_default())
+      .fetch_all(pool).await?;
+    let matches = rows.into_iter().map(|row| Ok(OgSymbolMatch {
+        chain: row.try_get("chain")?, address: row.try_get("address")?,
+        name: row.try_get("name")?, symbol: row.try_get("symbol")?, og: row.try_get("og")?,
+    })).collect::<Result<Vec<_>, sqlx::Error>>()?;
+    // Preserve the historical first-seen OG flag for a registered token.
+    // For a token not in the registry yet, derive its status from existing matches.
+    let own_og: Option<bool> = if let Some((chain, address)) = exclude {
+        let normalized = if chain == "solana" { address.to_string() } else { address.to_ascii_lowercase() };
+        sqlx::query_scalar("SELECT og FROM token_registry WHERE chain=$1 AND address=$2 AND symbol_key=$3")
+            .bind(chain).bind(normalized).bind(&key).fetch_optional(pool).await?
+    } else { None };
+    Ok(SymbolOgStatus { og: Some(own_og.unwrap_or(matches.is_empty())), og_match_count: matches.len(), og_matches: matches })
+}
+
+/// Adds OG and cross-chain matches to any JSON token record.
+/// `og` is the historical first-seen symbol flag for a registered token;
+/// `og_registry_first` exposes the previously stored value for compatibility.
+pub async fn attach_symbol_og(pool: Option<&PgPool>, out: &mut serde_json::Value) -> Result<()> {
+    let symbol = out.get("label").and_then(|v| v.as_str()).map(str::to_owned);
+    let chain = out.get("chain").and_then(|v| v.as_str()).map(str::to_owned);
+    let address = out.get("context").or_else(|| out.get("address"))
+        .and_then(|v| v.as_str()).map(str::to_owned);
+    let historic = out.get("og").cloned().unwrap_or(serde_json::Value::Null);
+    out["og_registry_first"] = historic;
+    match (pool, symbol.as_deref()) {
+        (Some(pool), Some(symbol)) if !symbol.trim().is_empty() => {
+            let status = check_symbol_og(pool, symbol, chain.as_deref().zip(address.as_deref())).await?;
+            out["og"] = serde_json::to_value(status.og)?;
+            out["og_match_count"] = serde_json::json!(status.og_match_count);
+            out["og_matches"] = serde_json::to_value(status.og_matches)?;
+        }
+        _ => {
+            out["og"] = serde_json::Value::Null;
+            out["og_match_count"] = serde_json::Value::Null;
+            out["og_matches"] = serde_json::json!([]);
+        }
+    }
+    Ok(())
 }
 
 pub async fn search(pool: &PgPool, query: &str, chain: Option<&str>, limit: usize) -> Result<Vec<TokenSearchResult>> {

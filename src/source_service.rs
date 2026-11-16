@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use tracing::{debug, warn};
 
 fn evm_id(chain: &str) -> Option<&'static str> {
-    match chain { "robinhood" => Some("4663"), "ethereum" => Some("1"), "bsc" => Some("56"), _ => None }
+    match chain { "robinhood" => Some("4663"), "ethereum" => Some("1"), "bsc" => Some("56"), "elysium" => Some("99901"), _ => None }
 }
 
 async fn fetch(chain: &str, address: &str) -> anyhow::Result<EtherscanContract> {

@@ -91,6 +91,7 @@
 SOLANA_RPC=https://api.mainnet-beta.solana.com
 ETHEREUM_RPC=https://eth-mainnet.g.alchemy.com/v2/demo
 BSC_RPC=https://bsc-dataseed.binance.org
+ELYSIUM_RPC=https://rpc.elysium.kinetiq.xyz
 
 # Database Configuration
 DATABASE_URL=postgresql://postgres:postgres@localhost:5432/token_cache
@@ -167,7 +168,7 @@ EOF
           buildInputs = devDeps ++ [ setupScript startServices runMigrations ];
           
           shellHook = ''
-            echo "🐚 Entering Token Info Server development shell"
+            echo "🐚 Token Info Server v0.2.6 development shell"
             echo "================================================"
             echo "📦 Nix packages loaded:"
             echo "   - OpenSSL ${pkgs.openssl.version}"
@@ -245,7 +246,7 @@ EOF
         # Production build environment
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "token-info-server";
-          version = "0.2.0";
+          version = "0.2.6";
           
           src = ./.;
           

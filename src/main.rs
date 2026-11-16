@@ -37,7 +37,7 @@ struct Cli {
     port: Option<u16>,
 
     /// Host to bind to (overrides config file)
-    #[arg(short, long)]
+    #[arg(short = 'H', long)]
     host: Option<String>,
 
     /// Enable verbose logging (overrides config file)
@@ -48,7 +48,7 @@ struct Cli {
     #[arg(long, default_value = "config.toml")]
     config: String,
 
-    /// Force chain (solana, ethereum, bsc, robinhood); otherwise auto-detect
+    /// Force chain (solana, ethereum, bsc, robinhood, elysium); otherwise auto-detect
     #[arg(long)]
     chain: Option<String>,
 
@@ -148,39 +148,49 @@ async fn main() -> anyhow::Result<()> {
     let host = cli.host.as_ref().unwrap_or(&app_config.server.host);
     let port = cli.port.unwrap_or(app_config.server.port);
 
-    let config = config::Config::from_env();
+    // The selected config file must control RPCs, with explicit environment overrides.
+    let rpc = &app_config.rpc;
+    let rpc_url = |env_name: &str, configured: &str|
+        std::env::var(env_name).unwrap_or_else(|_| configured.to_owned());
+    let solana_rpc = rpc_url("SOLANA_RPC", &rpc.solana);
+    let ethereum_rpc = rpc_url("ETHEREUM_RPC", &rpc.ethereum);
+    let bsc_rpc = rpc_url("BSC_RPC", &rpc.bsc);
+    let robinhood_rpc = rpc_url("ROBINHOOD_RPC", &rpc.robinhood);
+    let elysium_rpc = rpc_url("ELYSIUM_RPC", &rpc.elysium);
+    let helius_api_key = std::env::var("HELIUS_API_KEY").ok();
 
     // Initialize providers
     let mut providers: Vec<Arc<dyn TokenProvider>> = Vec::new();
 
     // SOLANA PROVIDERS
     providers.push(Arc::new(MetadataApiProvider::new(
-        config.solana_rpc.clone(),
+        solana_rpc.clone(),
         1,
     )));
-    providers.push(Arc::new(PumpfunProvider::new(config.solana_rpc.clone(), 2)));
+    providers.push(Arc::new(PumpfunProvider::new(solana_rpc.clone(), 2)));
     providers.push(Arc::new(SolanaRpcProvider::new(
-        config.solana_rpc.clone(),
+        solana_rpc.clone(),
         4,
     )));
     // Add to provider initialization
     providers.push(Arc::new(DexScreenerProvider::new(1)));
-    if let Some(helius_key) = config.helius_api_key {
+    if let Some(helius_key) = helius_api_key {
         providers.push(Arc::new(HeliusProvider::new(helius_key, 2)));
     }
     // ETHEREUM PROVIDERS
     providers.push(Arc::new(EthereumProvider::new(
-        config.ethereum_rpc.clone(),
+        ethereum_rpc.clone(),
         1,
     )));
 
     // BSC PROVIDERS
-    providers.push(Arc::new(BscProvider::new(config.bsc_rpc.clone(), 1)));
+    providers.push(Arc::new(BscProvider::new(bsc_rpc.clone(), 1)));
 
     // On-chain ERC-20 metadata for all EVM networks.
-    providers.push(Arc::new(EvmRpcProvider::new("robinhood", config.robinhood_rpc.clone(), 1)));
-    providers.push(Arc::new(EvmRpcProvider::new("ethereum", config.ethereum_rpc.clone(), 3)));
-    providers.push(Arc::new(EvmRpcProvider::new("bsc", config.bsc_rpc.clone(), 3)));
+    providers.push(Arc::new(EvmRpcProvider::new("robinhood", robinhood_rpc.clone(), 1)));
+    providers.push(Arc::new(EvmRpcProvider::new("ethereum", ethereum_rpc.clone(), 3)));
+    providers.push(Arc::new(EvmRpcProvider::new("bsc", bsc_rpc.clone(), 3)));
+    providers.push(Arc::new(EvmRpcProvider::new("elysium", elysium_rpc, 1)));
 
     info!("Initialized {} providers", providers.len());
 
@@ -210,7 +220,8 @@ async fn main() -> anyhow::Result<()> {
             forwarder.as_ref().map(|f| f.as_ref()),
         )
         .await?;
-        let output = crate::source_service::enrich(&token_info, cache.as_deref(), cli.sources).await;
+        let mut output = crate::source_service::enrich(&token_info, cache.as_deref(), cli.sources).await;
+        crate::token_registry::attach_symbol_og(cache.as_ref().map(|c| c.pool()), &mut output).await?;
         let json = serde_json::to_string_pretty(&output)?;
         println!("{}", json);
 
@@ -243,4 +254,25 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::Cli;
+    use clap::{CommandFactory, Parser};
+
+    #[test]
+    fn cli_flags_do_not_conflict() {
+        Cli::command().debug_assert();
+    }
+
+
+
+    #[test]
+    fn help_and_host_short_flags_are_distinct() {
+        assert!(Cli::try_parse_from(["token-info-server", "--help"]).is_err());
+        let args = Cli::try_parse_from(["token-info-server", "-H", "127.0.0.1", "--chain", "elysium", "0x8aabb9f787a9663922587f94fef207dd6b57c858"]).unwrap();
+        assert_eq!(args.host.as_deref(), Some("127.0.0.1"));
+        assert_eq!(args.chain.as_deref(), Some("elysium"));
+    }
 }

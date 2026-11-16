@@ -11,6 +11,7 @@ solana = "https://api.mainnet-beta.solana.com"
 ethereum = "https://eth-mainnet.g.alchemy.com/v2/demo"
 bsc = "https://bsc-dataseed.binance.org"
 robinhood = "https://rpc.mainnet.chain.robinhood.com"
+elysium = "https://rpc.elysium.kinetiq.xyz" # Kinetiq Elysium mainnet (99901)
 
 # Database configuration
 [database]

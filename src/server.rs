@@ -201,7 +201,10 @@ async fn handle_connection(
                                 continue;
                             }
                         };
-                        let enriched = crate::source_service::enrich(&token_info, cache.as_deref(), false).await;
+                        let mut enriched = crate::source_service::enrich(&token_info, cache.as_deref(), false).await;
+                        if let Err(e) = crate::token_registry::attach_symbol_og(cache.as_ref().map(|c| c.pool()), &mut enriched).await {
+                            enriched = json!({"success": false, "error": format!("OG registry lookup failed: {e:#}")});
+                        }
                         let response = serde_json::to_string(&enriched)?;
                         
                         if let Some(label) = &token_info.label {
@@ -216,10 +219,13 @@ async fn handle_connection(
                     Ok(RequestType::Sources(address, chain)) => {
                         let info = lookup_token(&providers, &address, chain.as_deref(),
                             cache.as_deref(), forwarder.as_deref()).await;
-                        let response = match info {
+                        let mut response = match info {
                             Ok(token) => crate::source_service::enrich(&token, cache.as_deref(), true).await,
                             Err(e) => json!({"error": format!("lookup failed: {e:#}")}),
                         };
+                        if let Err(e) = crate::token_registry::attach_symbol_og(cache.as_ref().map(|c| c.pool()), &mut response).await {
+                            response = json!({"success": false, "error": format!("OG registry lookup failed: {e:#}")});
+                        }
                         writer.write_all(serde_json::to_string(&response)?.as_bytes()).await?;
                         writer.write_all(b"\n").await?;
                     }
@@ -232,12 +238,20 @@ async fn handle_connection(
                             .search_by_name(&search_req.query, search_req.chain.as_deref(), limit)
                             .await;
                         
+                        let mut results_json = serde_json::to_value(&results)?;
+                        if let Some(entries) = results_json.as_array_mut() {
+                            for entry in entries {
+                                if let Err(e) = crate::token_registry::attach_symbol_og(cache.as_ref().map(|c| c.pool()), entry).await {
+                                    *entry = json!({"success": false, "error": format!("OG registry lookup failed: {e:#}")});
+                                }
+                            }
+                        }
                         let response = json!({
                             "success": true,
                             "query": search_req.query,
                             "chain": search_req.chain,
                             "count": results.len(),
-                            "results": results,
+                            "results": results_json,
                             "timestamp": chrono::Utc::now().to_rfc3339(),
                         });
                         

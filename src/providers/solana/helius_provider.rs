@@ -85,6 +85,8 @@ impl HeliusProvider {
                                 developer_name: None, developer_id: None, developer_profile: None,
                                 decimals,
                                 provider: "helius".to_string(),
+                                lookup_error: None,
+                                lookup_attempted_chains: None,
                             });
                         }
                     }
