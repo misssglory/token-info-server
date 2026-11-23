@@ -87,6 +87,10 @@ impl HeliusProvider {
                                 provider: "helius".to_string(),
                                 lookup_error: None,
                                 lookup_attempted_chains: None,
+                                rpc_provider: None,
+                                rpc_config_source: None,
+                                rpc_provider_used: None,
+                                rpc_providers_attempted: Vec::new(),
                             });
                         }
                     }

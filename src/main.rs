@@ -11,6 +11,7 @@ mod types;
 mod source_fetch;
 mod source_scan;
 mod source_service;
+mod rpc_display;
 
 use crate::cache::PostgresCache;
 use crate::lookup::lookup_token;
@@ -63,7 +64,12 @@ struct Cli {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    dotenv().ok();
+    // Snapshot before dotenv: distinguish inherited shell/service env from .env values.
+    let pre_dotenv_rpc: std::collections::HashSet<String> =
+        ["SOLANA_RPC", "ETHEREUM_RPC", "BSC_RPC", "ROBINHOOD_RPC", "ELYSIUM_RPC"]
+        .iter().filter(|name| std::env::var_os(name).is_some())
+        .map(|name| (*name).to_owned()).collect();
+    let dotenv_loaded = dotenv().is_ok();
 
     let cli = Cli::parse();
 
@@ -150,13 +156,30 @@ async fn main() -> anyhow::Result<()> {
 
     // The selected config file must control RPCs, with explicit environment overrides.
     let rpc = &app_config.rpc;
-    let rpc_url = |env_name: &str, configured: &str|
-        std::env::var(env_name).unwrap_or_else(|_| configured.to_owned());
-    let solana_rpc = rpc_url("SOLANA_RPC", &rpc.solana);
-    let ethereum_rpc = rpc_url("ETHEREUM_RPC", &rpc.ethereum);
-    let bsc_rpc = rpc_url("BSC_RPC", &rpc.bsc);
-    let robinhood_rpc = rpc_url("ROBINHOOD_RPC", &rpc.robinhood);
-    let elysium_rpc = rpc_url("ELYSIUM_RPC", &rpc.elysium);
+    let rpc_url = |env_name: &str, configured: &str| -> (String, String) {
+        match std::env::var(env_name) {
+            Ok(value) if !value.trim().is_empty() => {
+                let origin = if pre_dotenv_rpc.contains(env_name) { "shell_env" }
+                    else if dotenv_loaded { "dotenv" } else { "environment" };
+                (value, origin.to_owned())
+            }
+            _ => (configured.to_owned(), "config.toml".to_owned()),
+        }
+    };
+    let (solana_rpc, solana_source) = rpc_url("SOLANA_RPC", &rpc.solana);
+    let (ethereum_rpc, ethereum_source) = rpc_url("ETHEREUM_RPC", &rpc.ethereum);
+    let (bsc_rpc, bsc_source) = rpc_url("BSC_RPC", &rpc.bsc);
+    let (robinhood_rpc, robinhood_source) = rpc_url("ROBINHOOD_RPC", &rpc.robinhood);
+    let (elysium_rpc, elysium_source) = rpc_url("ELYSIUM_RPC", &rpc.elysium);
+    for (chain, endpoint, source) in [
+        ("solana", &solana_rpc, &solana_source),
+        ("ethereum", &ethereum_rpc, &ethereum_source),
+        ("bsc", &bsc_rpc, &bsc_source),
+        ("robinhood", &robinhood_rpc, &robinhood_source),
+        ("elysium", &elysium_rpc, &elysium_source),
+    ] {
+        info!(chain, rpc_endpoint=%crate::rpc_display::redacted(endpoint), config_source=%source, "Effective RPC configuration");
+    }
     let helius_api_key = std::env::var("HELIUS_API_KEY").ok();
 
     // Initialize providers
@@ -187,10 +210,10 @@ async fn main() -> anyhow::Result<()> {
     providers.push(Arc::new(BscProvider::new(bsc_rpc.clone(), 1)));
 
     // On-chain ERC-20 metadata for all EVM networks.
-    providers.push(Arc::new(EvmRpcProvider::new("robinhood", robinhood_rpc.clone(), 1)));
-    providers.push(Arc::new(EvmRpcProvider::new("ethereum", ethereum_rpc.clone(), 3)));
-    providers.push(Arc::new(EvmRpcProvider::new("bsc", bsc_rpc.clone(), 3)));
-    providers.push(Arc::new(EvmRpcProvider::new("elysium", elysium_rpc, 1)));
+    providers.push(Arc::new(EvmRpcProvider::new("robinhood", robinhood_rpc.clone(), 1, robinhood_source)));
+    providers.push(Arc::new(EvmRpcProvider::new("ethereum", ethereum_rpc.clone(), 3, ethereum_source)));
+    providers.push(Arc::new(EvmRpcProvider::new("bsc", bsc_rpc.clone(), 3, bsc_source)));
+    providers.push(Arc::new(EvmRpcProvider::new("elysium", elysium_rpc, 1, elysium_source)));
 
     info!("Initialized {} providers", providers.len());
 

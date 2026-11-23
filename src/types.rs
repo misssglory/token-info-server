@@ -9,6 +9,18 @@ pub struct TokenInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub long_label: Option<String>,
     pub provider: String,
+    /// Effective configured RPC endpoint for the resolved EVM chain (redacted if keyed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpc_provider: Option<String>,
+    /// Where the effective RPC setting came from: shell_env, dotenv, config.toml, or fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpc_config_source: Option<String>,
+    /// RPC endpoint actually contacted during THIS lookup. Null on cache/known/native hits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpc_provider_used: Option<String>,
+    /// All EVM RPC endpoints attempted during a failed automatic chain lookup.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rpc_providers_attempted: Vec<String>,
     /// Populated only when no token metadata could be resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lookup_error: Option<String>,
@@ -57,6 +69,10 @@ impl TokenInfo {
             label,
             long_label,
             provider,
+            rpc_provider: None,
+            rpc_config_source: None,
+            rpc_provider_used: None,
+            rpc_providers_attempted: Vec::new(),
             lookup_error: None,
             lookup_attempted_chains: None,
             description: None,

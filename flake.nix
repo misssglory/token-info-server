@@ -168,7 +168,7 @@ EOF
           buildInputs = devDeps ++ [ setupScript startServices runMigrations ];
           
           shellHook = ''
-            echo "🐚 Token Info Server v0.2.6 development shell"
+            echo "🐚 Token Info Server v0.2.8 development shell"
             echo "================================================"
             echo "📦 Nix packages loaded:"
             echo "   - OpenSSL ${pkgs.openssl.version}"
@@ -246,7 +246,7 @@ EOF
         # Production build environment
         packages.default = pkgs.rustPlatform.buildRustPackage {
           pname = "token-info-server";
-          version = "0.2.6";
+          version = "0.2.8";
           
           src = ./.;
           

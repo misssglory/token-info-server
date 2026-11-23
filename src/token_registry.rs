@@ -240,6 +240,15 @@ pub async fn check_symbol_og(pool: &PgPool, symbol: &str, exclude: Option<(&str,
 /// `og` is the historical first-seen symbol flag for a registered token;
 /// `og_registry_first` exposes the previously stored value for compatibility.
 pub async fn attach_symbol_og(pool: Option<&PgPool>, out: &mut serde_json::Value) -> Result<()> {
+    // Native ETH is a synthetic zero-address response, not an indexed token;
+    // never treat unrelated ERC-20s named ETH as matches for it.
+    if out.get("provider").and_then(|v| v.as_str()) == Some("native-default") {
+        out["og"] = serde_json::Value::Null;
+        out["og_registry_first"] = serde_json::Value::Null;
+        out["og_match_count"] = serde_json::Value::Null;
+        out["og_matches"] = serde_json::json!([]);
+        return Ok(());
+    }
     let symbol = out.get("label").and_then(|v| v.as_str()).map(str::to_owned);
     let chain = out.get("chain").and_then(|v| v.as_str()).map(str::to_owned);
     let address = out.get("context").or_else(|| out.get("address"))

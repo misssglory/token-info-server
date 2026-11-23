@@ -8,7 +8,7 @@ level = "debug"
 
 [rpc]
 solana = "https://api.mainnet-beta.solana.com"
-ethereum = "https://eth-mainnet.g.alchemy.com/v2/demo"
+ethereum = "https://eth.drpc.org"
 bsc = "https://bsc-dataseed.binance.org"
 robinhood = "https://rpc.mainnet.chain.robinhood.com"
 elysium = "https://rpc.elysium.kinetiq.xyz" # Kinetiq Elysium mainnet (99901)

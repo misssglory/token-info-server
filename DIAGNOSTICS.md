@@ -1,4 +1,4 @@
-# Lookup diagnostics (v0.2.6)
+# Lookup diagnostics (v0.2.7)
 
 An EVM address alone does not identify a chain. With no `--chain`, the lookup probes Robinhood, Ethereum, BSC, and Elysium in order, returning the first match or a previously cached match. If nothing is resolved, `chain: "unknown"` is intentional.
 

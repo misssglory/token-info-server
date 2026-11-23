@@ -7,16 +7,17 @@ use std::time::Duration;
 pub struct EvmRpcProvider {
     chain: &'static str,
     rpc_url: String,
+    rpc_config_source: String,
     client: reqwest::Client,
     priority: u8,
 }
 
 impl EvmRpcProvider {
-    pub fn new(chain: &'static str, rpc_url: String, priority: u8) -> Self {
+    pub fn new(chain: &'static str, rpc_url: String, priority: u8, rpc_config_source: String) -> Self {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(7))
             .build().expect("HTTP client");
-        Self { chain, rpc_url, client, priority }
+        Self { chain, rpc_url, rpc_config_source, client, priority }
     }
 
     async fn rpc(&self, method: &str, params: Value) -> Result<Value, ProviderError> {
@@ -78,6 +79,8 @@ impl TokenProvider for EvmRpcProvider {
     fn name(&self) -> &str { "evm-rpc" }
     fn chain(&self) -> &str { self.chain }
     fn priority(&self) -> u8 { self.priority }
+    fn rpc_endpoint(&self) -> Option<&str> { Some(&self.rpc_url) }
+    fn rpc_config_source(&self) -> Option<&str> { Some(&self.rpc_config_source) }
     fn supports_address(&self, address: &str) -> bool {
         address.len() == 42 && address.starts_with("0x") && address[2..].chars().all(|c| c.is_ascii_hexdigit())
     }
@@ -94,7 +97,9 @@ impl TokenProvider for EvmRpcProvider {
         let decimals = self.call(address,"0x313ce567").await.ok()
             .and_then(|s| u128::from_str_radix(s.trim_start_matches("0x"),16).ok())
             .and_then(|n| u8::try_from(n).ok()).unwrap_or(18);
-        Ok(TokenInfo::basic(self.chain.to_string(), address.to_string(), symbol, name, decimals, self.name().into()))
+        let mut info = TokenInfo::basic(self.chain.to_string(), address.to_string(), symbol, name, decimals, self.name().into());
+        info.rpc_provider_used = Some(crate::rpc_display::redacted(&self.rpc_url));
+        Ok(info)
     }
 }
 
