@@ -124,6 +124,7 @@ pub async fn lookup_token(
             }
         }
     }
+    let mut provider_errors = Vec::new();
     for chain in &chains {
         let mut candidates: Vec<_> = providers.iter()
             .filter(|p| p.chain() == *chain && p.supports_address(address))
@@ -150,7 +151,15 @@ pub async fn lookup_token(
                     return Ok(with_rpc_context(providers, result, provider.rpc_endpoint().is_some()));
                 },
                 Ok(_) => debug!("{} did not identify {}", provider.name(), address),
-                Err(e) => debug!("{} lookup failed: {}", provider.name(), e),
+                Err(e) => {
+                    debug!("{} lookup failed: {}", provider.name(), e);
+                    // Redact the configured endpoint if reqwest includes it in an error.
+                    let mut summary = e.to_string();
+                    if let Some(raw_url) = provider.rpc_endpoint() {
+                        summary = summary.replace(raw_url, &crate::rpc_display::redacted(raw_url));
+                    }
+                    provider_errors.push(format!("{} / {}: {}", chain, provider.name(), summary));
+                },
             }
         }
     }
@@ -169,6 +178,7 @@ pub async fn lookup_token(
     warn!("No token metadata for {} on attempted chains {:?}; run with --verbose to inspect per-provider errors", address, chains);
     let mut missing = unresolved(if explicit { chains[0] } else { "unknown" }, address,
         "token_metadata_not_found_or_rpc_unavailable", &chains);
+    missing.lookup_provider_errors = provider_errors;
     missing.rpc_providers_attempted = chains.iter().filter_map(|chain| {
         providers.iter().find(|p| p.chain() == *chain && p.rpc_endpoint().is_some())
             .and_then(|p| p.rpc_endpoint().map(|url| format!("{}: {}", chain, crate::rpc_display::redacted(url))))

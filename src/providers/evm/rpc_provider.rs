@@ -66,11 +66,12 @@ impl EvmRpcProvider {
         None
     }
 
-    pub async fn contract_exists(&self, address: &str) -> bool {
-        match self.rpc("eth_getCode", json!([address,"latest"])).await {
-            Ok(v) => v.as_str().map(|s| s != "0x" && s != "0x0" && !s.trim_start_matches("0x").chars().all(|c| c == '0')).unwrap_or(false),
-            Err(e) => { tracing::debug!("{} getCode failed: {}", self.chain, e); false }
-        }
+    pub async fn contract_exists(&self, address: &str) -> Result<bool, ProviderError> {
+        let value = self.rpc("eth_getCode", json!([address, "latest"])).await?;
+        let code = value.as_str().ok_or_else(||
+            ProviderError::HttpError("invalid eth_getCode response (expected hex string)".into()))?;
+        Ok(code != "0x" && code != "0x0" &&
+            !code.trim_start_matches("0x").chars().all(|c| c == '0'))
     }
 }
 
@@ -85,15 +86,17 @@ impl TokenProvider for EvmRpcProvider {
         address.len() == 42 && address.starts_with("0x") && address[2..].chars().all(|c| c.is_ascii_hexdigit())
     }
     async fn get_token_info(&self, address: &str) -> Result<TokenInfo, ProviderError> {
-        if !self.contract_exists(address).await { return Err(ProviderError::NotFound); }
-        let symbol = match self.call(address,"0x95d89b41").await {
-            Ok(v) => Self::decode_text(&v), Err(_) => None
-        };
-        let name = match self.call(address,"0x06fdde03").await {
-            Ok(v) => Self::decode_text(&v), Err(_) => None
-        };
-        // A random deployed contract is not necessarily an ERC-20 token.
-        if symbol.is_none() && name.is_none() { return Err(ProviderError::NotFound); }
+        if !self.contract_exists(address).await? { return Err(ProviderError::NotFound); }
+        let symbol_call = self.call(address, "0x95d89b41").await;
+        let name_call = self.call(address, "0x06fdde03").await;
+        let symbol = symbol_call.as_ref().ok().and_then(|v| Self::decode_text(v));
+        let name = name_call.as_ref().ok().and_then(|v| Self::decode_text(v));
+        // Differentiate an RPC outage from a contract with no ERC-20 metadata.
+        if symbol.is_none() && name.is_none() {
+            if let Err(e) = symbol_call { return Err(e); }
+            if let Err(e) = name_call { return Err(e); }
+            return Err(ProviderError::NotFound);
+        }
         let decimals = self.call(address,"0x313ce567").await.ok()
             .and_then(|s| u128::from_str_radix(s.trim_start_matches("0x"),16).ok())
             .and_then(|n| u8::try_from(n).ok()).unwrap_or(18);

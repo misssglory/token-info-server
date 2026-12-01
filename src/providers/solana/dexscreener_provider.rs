@@ -93,6 +93,7 @@ impl TokenProvider for DexScreenerProvider {
                 rpc_config_source: None,
                 rpc_provider_used: None,
                 rpc_providers_attempted: Vec::new(),
+                lookup_provider_errors: Vec::new(),
             });
         }
         

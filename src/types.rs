@@ -26,6 +26,9 @@ pub struct TokenInfo {
     pub lookup_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lookup_attempted_chains: Option<Vec<String>>,
+    /// Per-provider errors for an unsuccessful lookup, including RPC failures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lookup_provider_errors: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,6 +78,7 @@ impl TokenInfo {
             rpc_providers_attempted: Vec::new(),
             lookup_error: None,
             lookup_attempted_chains: None,
+            lookup_provider_errors: Vec::new(),
             description: None,
             image_base64: None,
             image_url: None,
