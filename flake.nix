@@ -254,7 +254,7 @@ EOF
           #   lockFile = ./Cargo.lock;
           #   allowBuiltinFetchGit = true;
           # };
-          cargoHash = "sha256-E3Szc/mX+Yh3yisv+qpUY5N9qB12Q4wLCLl0Atk7b4g="; # Update from first nix build hash mismatch (dependencies changed)
+          cargoHash = "sha256-pRpD1q/3j6TfVLYCBMei5CzVJcC21nMxYTf8FWtBqzY="; # Update from first nix build hash mismatch (dependencies changed)
           
           nativeBuildInputs = with pkgs; [
             pkg-config
